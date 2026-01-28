@@ -1,5 +1,6 @@
 import fs from 'fs'
 import path from 'path'
+import util from 'util'
 import { docsUrl } from '@pnpm/cli-utils'
 import { type Config, types as allTypes } from '@pnpm/config'
 import { createShortHash } from '@pnpm/crypto.hash'
@@ -214,11 +215,33 @@ async function preparePkgFilesForDiff (src: string): Promise<string> {
       const srcFile = path.join(src, file)
       const destFile = path.join(dest, file)
       const destDir = path.dirname(destFile)
-      await fs.promises.mkdir(destDir, { recursive: true })
+      await safeMkdir(destDir)
       await fs.promises.link(srcFile, destFile)
     })
   )
   return dest
+}
+
+/**
+ * Safely creates a directory, ignoring EEXIST and ENOENT errors that can occur
+ * during parallel mkdir operations with recursive: true.
+ *
+ * When multiple parallel mkdir calls target the same or overlapping paths,
+ * race conditions can cause either EEXIST (directory already exists) or
+ * ENOENT (parent directory doesn't exist) errors even though the directory
+ * is successfully created.
+ */
+async function safeMkdir (dir: string): Promise<void> {
+  try {
+    await fs.promises.mkdir(dir, { recursive: true })
+  } catch (err: unknown) {
+    // Ignore EEXIST and ENOENT errors that can occur in race conditions
+    // when multiple parallel operations try to create the same directory
+    if (util.types.isNativeError(err) && 'code' in err && (err.code === 'EEXIST' || err.code === 'ENOENT')) {
+      return
+    }
+    throw err
+  }
 }
 
 async function areAllFilesInPkg (files: string[], basePath: string): Promise<boolean> {

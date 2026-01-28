@@ -1,5 +1,6 @@
 import { promises as fs } from 'fs'
 import path from 'path'
+import util from 'util'
 import { calcDepState, type DepsStateCache } from '@pnpm/calc-dep-state'
 import {
   progressLogger,
@@ -42,6 +43,28 @@ import props from 'ramda/src/props'
 import { type ImporterToUpdate } from './index.js'
 
 const brokenModulesLogger = logger('_broken_node_modules')
+
+/**
+ * Safely creates a directory, ignoring EEXIST and ENOENT errors that can occur
+ * during parallel mkdir operations with recursive: true.
+ *
+ * When multiple parallel mkdir calls target the same or overlapping paths,
+ * race conditions can cause either EEXIST (directory already exists) or
+ * ENOENT (parent directory doesn't exist) errors even though the directory
+ * is successfully created.
+ */
+async function safeMkdir (dir: string): Promise<void> {
+  try {
+    await fs.mkdir(dir, { recursive: true })
+  } catch (err: unknown) {
+    // Ignore EEXIST and ENOENT errors that can occur in race conditions
+    // when multiple parallel operations try to create the same directory
+    if (util.types.isNativeError(err) && 'code' in err && (err.code === 'EEXIST' || err.code === 'ENOENT')) {
+      return
+    }
+    throw err
+  }
+}
 
 export interface LinkPackagesOptions {
   allowBuild?: AllowBuild
@@ -389,7 +412,7 @@ async function linkNewPackages (
 
   const newPkgs = props<DepPath, DependenciesGraphNode>(newDepPaths, depGraph)
 
-  await Promise.all(newPkgs.map(async (depNode) => fs.mkdir(depNode.modules, { recursive: true })))
+  await Promise.all(newPkgs.map(async (depNode) => safeMkdir(depNode.modules)))
   await Promise.all([
     !opts.symlink
       ? Promise.resolve()

@@ -1,5 +1,6 @@
 import { promises as fs } from 'fs'
 import path from 'path'
+import util from 'util'
 import { buildModules } from '@pnpm/build-modules'
 import { createAllowBuildFunction } from '@pnpm/builder.policy'
 import { calcDepState, type DepsStateCache } from '@pnpm/calc-dep-state'
@@ -97,6 +98,28 @@ export { extendProjectsWithTargetDirs } from './extendProjectsWithTargetDirs.js'
 export type { HoistingLimits }
 
 export type ReporterFunction = (logObj: LogBase) => void
+
+/**
+ * Safely creates a directory, ignoring EEXIST and ENOENT errors that can occur
+ * during parallel mkdir operations with recursive: true.
+ *
+ * When multiple parallel mkdir calls target the same or overlapping paths,
+ * race conditions can cause either EEXIST (directory already exists) or
+ * ENOENT (parent directory doesn't exist) errors even though the directory
+ * is successfully created.
+ */
+async function safeMkdir (dir: string): Promise<void> {
+  try {
+    await fs.mkdir(dir, { recursive: true })
+  } catch (err: unknown) {
+    // Ignore EEXIST and ENOENT errors that can occur in race conditions
+    // when multiple parallel operations try to create the same directory
+    if (util.types.isNativeError(err) && 'code' in err && (err.code === 'EEXIST' || err.code === 'ENOENT')) {
+      return
+    }
+    throw err
+  }
+}
 
 export interface Project {
   binsDir: string
@@ -416,7 +439,7 @@ export async function headlessInstall (opts: HeadlessOptions): Promise<Installat
       symlink: opts.symlink,
     })
   } else if (opts.enableModulesDir !== false) {
-    await Promise.all(depNodes.map(async (depNode) => fs.mkdir(depNode.modules, { recursive: true })))
+    await Promise.all(depNodes.map(async (depNode) => safeMkdir(depNode.modules)))
     await Promise.all([
       opts.symlink === false
         ? Promise.resolve()
